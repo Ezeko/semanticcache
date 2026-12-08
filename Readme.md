@@ -218,6 +218,29 @@ Returns detailed matching payload containing `{ response, similarity, metadata }
 ### `cache.clear()`
 Wipes the cache memory pool and removes local storage files.
 
+### Versioning & Remote Cache Eviction (Zero-Downtime Migrations)
+When your embedding model, schema, or knowledge base changes, you can isolate or clear in-memory caches without restarting:
+
+1. **Version-tag your cache** (old entries are automatically ignored):
+```ts
+const cache = new SemanticCache({ version: 'v2' });
+
+// Or bump at runtime (clears existing entries by default)
+cache.setVersion('v3');
+```
+
+2. **Clear via OS signal (`SIGUSR2`)**:
+```ts
+const unsubscribe = cache.registerSignalClear('SIGUSR2');
+// Later from your deploy/migration script: kill -SIGUSR2 <pid>
+```
+
+3. **Clear via HTTP endpoint** (Node `http` or Express):
+```ts
+app.post('/cache/clear', cache.createClearHandler());
+// Trigger remotely: curl -X POST http://localhost:3000/cache/clear
+```
+
 ---
 
 ## Contributing

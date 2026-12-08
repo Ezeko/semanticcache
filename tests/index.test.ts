@@ -68,4 +68,55 @@ test('semanticcache unit test suite', async (t) => {
     secondCache.clear();
     assert.strictEqual(fs.existsSync(filePath), false);
   });
+
+  await t.test('should isolate entries by version and clear on setVersion', async () => {
+    const cache = new SemanticCache({ version: 'v1' });
+    await cache.set('What is our refund policy?', '30 days');
+    assert.strictEqual(await cache.get('What is our refund policy?'), '30 days');
+
+    // Bumping version without clearing ignores v1 entries
+    cache.setVersion('v2', false);
+    assert.strictEqual(await cache.get('What is our refund policy?'), null);
+
+    // Storing under v2 works and clears cleanly when bumping with clearExisting=true
+    await cache.set('What is our refund policy?', '14 days');
+    assert.strictEqual(await cache.get('What is our refund policy?'), '14 days');
+
+    cache.setVersion('v3');
+    assert.strictEqual(cache.getAll().length, 0);
+  });
+
+  await t.test('should clear in-memory cache via createClearHandler and registerSignalClear', async () => {
+    const cache = new SemanticCache({ version: 'v1' });
+    await cache.set('ping', 'pong');
+    assert.strictEqual(cache.getAll().length, 1);
+
+    // Test HTTP clear handler
+    const handler = cache.createClearHandler();
+    let statusCode = 0;
+    let body = '';
+    handler(
+      { method: 'POST' },
+      {
+        writeHead: (code: number) => {
+          statusCode = code;
+        },
+        end: (data?: string) => {
+          body = data || '';
+        },
+      }
+    );
+
+    assert.strictEqual(statusCode, 200);
+    assert.deepStrictEqual(JSON.parse(body), { cleared: true, version: 'v1' });
+    assert.strictEqual(cache.getAll().length, 0);
+
+    // Test signal clear hook
+    await cache.set('ping2', 'pong2');
+    assert.strictEqual(cache.getAll().length, 1);
+    const unsubscribe = cache.registerSignalClear('SIGUSR2');
+    process.emit('SIGUSR2', 'SIGUSR2');
+    assert.strictEqual(cache.getAll().length, 0);
+    unsubscribe();
+  });
 });

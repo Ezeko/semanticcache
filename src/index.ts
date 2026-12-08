@@ -8,6 +8,7 @@ export interface CacheEntry {
   vector: number[];
   metadata?: any;
   timestamp: number;
+  version?: string | number;
 }
 
 export type EmbeddingFunction = (text: string) => number[] | Promise<number[]>;
@@ -32,6 +33,10 @@ export interface SemanticCacheOptions {
    * Local file path to persist cache entries.
    */
   filePath?: string;
+  /**
+   * Optional schema/embedding version key. Entries from older versions are ignored/evicted.
+   */
+  version?: string | number;
 }
 
 export class SemanticCache {
@@ -40,11 +45,13 @@ export class SemanticCache {
   private dimensions: number;
   private minSimilarity: number;
   private filePath?: string;
+  private version?: string | number;
 
   constructor(options: SemanticCacheOptions = {}) {
     this.dimensions = options.dimensions ?? 128;
     this.minSimilarity = options.minSimilarity ?? 0.90;
     this.filePath = options.filePath;
+    this.version = options.version;
 
     // Use pluggable vectorizer or fall back to native TF-IDF hashing
     this.embeddingFunction = options.embeddingFunction ?? ((text: string) => embed(text, this.dimensions));
@@ -71,6 +78,7 @@ export class SemanticCache {
       vector,
       metadata,
       timestamp: Date.now(),
+      ...(this.version !== undefined ? { version: this.version } : {}),
     };
 
     if (existingIndex !== -1) {
@@ -103,8 +111,14 @@ export class SemanticCache {
     let highestSimilarity = -1;
 
     for (const entry of this.cache) {
+      if (this.version !== undefined && entry.version !== this.version) {
+        continue;
+      }
       const similarity = this.cosineSimilarity(queryVector, entry.vector);
-      if (similarity > highestSimilarity) {
+      if (
+        similarity > highestSimilarity ||
+        (similarity === highestSimilarity && bestMatch && entry.timestamp > bestMatch.timestamp)
+      ) {
         highestSimilarity = similarity;
         bestMatch = entry;
       }
@@ -119,6 +133,58 @@ export class SemanticCache {
     }
 
     return null;
+  }
+
+  /**
+   * Bump the active cache version at runtime, optionally clearing existing entries.
+   */
+  setVersion(version: string | number, clearExisting = true): void {
+    this.version = version;
+    if (clearExisting) {
+      this.clear();
+    }
+  }
+
+  /**
+   * Register a process signal (e.g. SIGUSR2) to clear the in-memory cache remotely.
+   * Returns an unsubscribe function to remove the listener.
+   */
+  registerSignalClear(signal: NodeJS.Signals = 'SIGUSR2'): () => void {
+    const listener = () => {
+      this.clear();
+    };
+    process.on(signal, listener);
+    return () => {
+      process.off(signal, listener);
+    };
+  }
+
+  /**
+   * Create a lightweight HTTP handler (compatible with Node http and Express)
+   * for triggering cache eviction via an admin endpoint (e.g. POST /cache/clear).
+   */
+  createClearHandler() {
+    return (
+      _req: { method?: string },
+      res: {
+        writeHead?: (code: number, headers?: Record<string, string>) => void;
+        status?: (code: number) => any;
+        end?: (body?: string) => void;
+        json?: (body: any) => void;
+      }
+    ): void => {
+      this.clear();
+      const payload = { cleared: true, version: this.version ?? null };
+
+      if (typeof res.status === 'function' && typeof res.json === 'function') {
+        res.status(200).json(payload);
+        return;
+      }
+      if (typeof res.writeHead === 'function' && typeof res.end === 'function') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(payload));
+      }
+    };
   }
 
   /**
